@@ -29,9 +29,12 @@ from app.interfaces.mcp.tool_registry import (
 from app.interfaces.mcp.tool_registry import (
     create_tool_registry as _create_tool_registry_base,
 )
+from app.interfaces.mcp.tools.apteka_urls import build_product_page_url
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 MIN_GZIP_BYTES = 512
+LOGGED_TOOL_NAMES = frozenset({"search_products", "support_knowledge_search"})
+MAX_SUPPORT_CHUNK_CHARS = 4000
 TOOL_RESPONSE_CACHE_TTL_SECONDS = 30.0
 TOOL_RESPONSE_CACHE_MAX_ENTRIES = 256
 logger = logging.getLogger(__name__)
@@ -215,7 +218,6 @@ def handle_rpc_request(
                             "prefersBorder": bool(resource_data["prefers_border"]),
                         },
                         "openai/widgetDescription": description,
-                        "openai/widgetDomain": ui_domain,
                         "openai/widgetCSP": {
                             "connect_domains": connect_domains,
                             "resource_domains": resource_domains,
@@ -273,7 +275,6 @@ def handle_rpc_request(
                                 "prefersBorder": bool(resource_data["prefers_border"]),
                             },
                             "openai/widgetDescription": str(resource_data["description"]),
-                            "openai/widgetDomain": str(resource_data["domain"]),
                             "openai/widgetCSP": {
                                 "connect_domains": list(resource_data["connect_domains"]),
                                 "resource_domains": list(resource_data["resource_domains"]),
@@ -438,7 +439,7 @@ def _should_log_mcp_request(request_payload: Any) -> bool:
     if not isinstance(params, dict):
         return False
     tool_name = params.get("name")
-    if tool_name != "search_products":
+    if tool_name not in LOGGED_TOOL_NAMES:
         return False
     arguments = params.get("arguments")
     if not isinstance(arguments, dict):
@@ -686,83 +687,83 @@ def _build_tool_result_response(
 
 
 def _build_tool_success_text(tool_name: str, structured_payload: dict[str, Any]) -> str:
+    """Text content for the model; the widget renders from structuredContent."""
     if tool_name == "search_products":
-        products = structured_payload.get("products")
-        if not isinstance(products, list) or not products:
-            return "No products found."
-        language = str(structured_payload.get("language") or "ru").strip().lower()
-        prefer_ro = language.startswith("ro")
-        lines = [f"Found {len(products)} products:"]
-        for product in products:
-            if not isinstance(product, dict):
-                continue
-            if prefer_ro:
-                name = str(
-                    product.get("name_ro") or product.get("name_ru") or product.get("name") or ""
-                ).strip()
-                slug = str(product.get("slug_ro") or product.get("slug_ru") or "").strip()
-            else:
-                name = str(
-                    product.get("name_ru") or product.get("name_ro") or product.get("name") or ""
-                ).strip()
-                slug = str(product.get("slug_ru") or product.get("slug_ro") or "").strip()
-            if not name:
-                continue
-            discount_price = product.get("discount_price") or product.get("discountPrice")
-            price = product.get("price")
-            if discount_price is not None:
-                try:
-                    price_display = f"{float(discount_price):.2f} MDL"
-                except (TypeError, ValueError):
-                    price_display = ""
-            elif price is not None:
-                try:
-                    price_display = f"{float(price):.2f} MDL"
-                except (TypeError, ValueError):
-                    price_display = ""
-            else:
-                price_display = ""
-            manufacturer = str(product.get("manufacturer") or "").strip()
-            country = str(product.get("country") or "").strip()
-            parts = [f"- {name}"]
-            if price_display:
-                parts.append(f"— {price_display}")
-            if manufacturer:
-                parts.append(f"| {manufacturer}")
-            if country:
-                parts.append(f"| {country}")
-            if slug:
-                parts.append(f"| slug: {slug}")
-            lines.append(" ".join(parts))
-        return "\n".join(lines)
+        return _build_search_success_text(structured_payload)
+    if tool_name == "support_knowledge_search":
+        return _build_support_success_text(structured_payload)
     return "Tool call completed successfully."
 
 
-def _build_widget_html_with_data(
-    template_uri: str, structured_payload: dict[str, Any]
-) -> str | None:
-    """Load widget HTML, inline assets, and inject structured data as a script tag."""
-    resource_index = _widget_resource_index()
-    resource_data = resource_index.get(template_uri.strip())
-    if resource_data is None:
-        return None
-    relative_path = str(resource_data["path"])
-    file_path = Path(__file__).resolve().parents[2] / "widgets" / relative_path
+def _format_mdl(value: Any) -> str:
+    if value is None:
+        return ""
     try:
-        html_text = file_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    html_text = _inline_local_widget_assets(html_text, widget_dir=file_path.parent)
-    data_json = json.dumps(structured_payload, ensure_ascii=False, separators=(",", ":"))
-    # Escape </script> so the inline script tag cannot be prematurely closed by
-    # data values that contain the literal string "</script>".
-    data_json = data_json.replace("</", "<\\/")
-    injection = f"<script>window.__MCP_TOOL_RESULT__={data_json};</script>"
-    if "</head>" in html_text:
-        html_text = html_text.replace("</head>", f"{injection}</head>", 1)
-    else:
-        html_text = injection + html_text
-    return html_text
+        return f"{float(value):.2f} MDL"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _build_search_success_text(structured_payload: dict[str, Any]) -> str:
+    products = structured_payload.get("products")
+    if not isinstance(products, list) or not products:
+        return "No products found."
+    language = str(structured_payload.get("language") or "ru").strip().lower()
+    prefer_ro = language.startswith("ro")
+    lines = [f"Found {len(products)} products:"]
+    for product in products:
+        if not isinstance(product, dict):
+            continue
+        if prefer_ro:
+            name = str(
+                product.get("name_ro") or product.get("name_ru") or product.get("name") or ""
+            ).strip()
+            slug = str(product.get("slug_ro") or product.get("slug_ru") or "").strip()
+        else:
+            name = str(
+                product.get("name_ru") or product.get("name_ro") or product.get("name") or ""
+            ).strip()
+            slug = str(product.get("slug_ru") or product.get("slug_ro") or "").strip()
+        if not name:
+            continue
+        discount_price = product.get("discount_price") or product.get("discountPrice")
+        price_display = _format_mdl(
+            discount_price if discount_price is not None else product.get("price")
+        )
+        manufacturer = str(product.get("manufacturer") or "").strip()
+        country = str(product.get("country") or "").strip()
+        parts = [f"- {name}"]
+        parts.append(f"— {price_display}" if price_display else "— not in stock")
+        if manufacturer:
+            parts.append(f"| {manufacturer}")
+        if country:
+            parts.append(f"| {country}")
+        if slug:
+            parts.append(f"| {build_product_page_url(slug, 'ro' if prefer_ro else 'ru')}")
+        lines.append(" ".join(parts))
+    return "\n".join(lines)
+
+
+def _build_support_success_text(structured_payload: dict[str, Any]) -> str:
+    chunks = structured_payload.get("chunks")
+    if not isinstance(chunks, list) or not chunks:
+        return "No matching support information found in the Apteka.md knowledge base."
+    lines = [f"Found {len(chunks)} Apteka.md support entries:"]
+    for index, chunk in enumerate(chunks, start=1):
+        if not isinstance(chunk, dict):
+            continue
+        parts = []
+        for key in ("title", "question", "content", "text", "answer"):
+            value = chunk.get(key)
+            if isinstance(value, str) and value.strip():
+                parts.append(value.strip())
+        if not parts:
+            parts.append(json.dumps(chunk, ensure_ascii=False, separators=(",", ":")))
+        body = "\n".join(parts)
+        if len(body) > MAX_SUPPORT_CHUNK_CHARS:
+            body = f"{body[:MAX_SUPPORT_CHUNK_CHARS]}..."
+        lines.append(f"{index}. {body}")
+    return "\n\n".join(lines)
 
 
 def _inline_local_widget_assets(html_text: str, *, widget_dir: Path) -> str:

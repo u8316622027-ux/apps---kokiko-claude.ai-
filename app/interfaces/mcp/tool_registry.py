@@ -7,8 +7,13 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from app.core.config import get_settings
-from app.interfaces.mcp.tools.apteka_urls import get_apteka_base_url
+from app.interfaces.mcp.tools.apteka_urls import get_apteka_base_url, get_apteka_media_base_url
+from app.interfaces.mcp.tools.faq_tools import faq_search
 from app.interfaces.mcp.tools.search_tools import search_products
+from app.interfaces.mcp.widget_domain import resolve_claude_widget_domain
+
+PRODUCTS_WIDGET_TEMPLATE = "ui://widget/products.html"
+APTEKA_SITE_ORIGIN = "https://www.apteka.md"
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,9 +41,12 @@ def create_tool_registry() -> dict[str, ToolDefinition]:
             name="search_products",
             title="Search products",
             description=(
-                "Search Kokiko beauty products by name or free-text query. "
-                "Args: query and optional limit. "
-                "Returns structuredContent.products and structuredContent.no_results when empty."
+                "Search the Apteka.md pharmacy catalog in Moldova (medicines, vitamins, "
+                "cosmetics, medical devices) by product name, active ingredient or free-text "
+                "query. Args: query and optional limit and language (ru or ro). "
+                "Returns structuredContent.products and structuredContent.no_results when empty. "
+                "Results are shown as interactive product cards with prices in MDL and links "
+                "to apteka.md; do not give medical advice beyond the catalog data."
             ),
             input_schema={
                 "type": "object",
@@ -53,7 +61,7 @@ def create_tool_registry() -> dict[str, ToolDefinition]:
                 "required": ["query"],
             },
             handler=_search_products_handler,
-            output_template="ui://widget/products.html",
+            output_template=PRODUCTS_WIDGET_TEMPLATE,
             ui=widget_ui_config,
             annotations={
                 "title": "Search products",
@@ -64,6 +72,37 @@ def create_tool_registry() -> dict[str, ToolDefinition]:
             tool_invocation={
                 "invoking": "Searching products...",
                 "invoked": "Products found.",
+            },
+        ),
+        "support_knowledge_search": ToolDefinition(
+            name="support_knowledge_search",
+            title="Search support knowledge",
+            description=(
+                "Semantic search in the Apteka.md customer support knowledge base: how to "
+                "place an order, pharmacy working hours, delivery, payment, the mobile app "
+                "and account usage. Args: query and optional limit. "
+                "Returns structuredContent.chunks with the matching support entries."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1},
+                },
+                "required": ["query"],
+            },
+            handler=_support_knowledge_search_handler,
+            output_template="",
+            ui=widget_ui_config,
+            annotations={
+                "title": "Search support knowledge",
+                "readOnlyHint": True,
+                "openWorldHint": False,
+                "destructiveHint": False,
+            },
+            tool_invocation={
+                "invoking": "Searching support knowledge...",
+                "invoked": "Support knowledge found.",
             },
         ),
     }
@@ -86,11 +125,9 @@ def serialize_tool_definition(tool: ToolDefinition) -> dict[str, Any]:
         "ui": {k: v for k, v in tool.ui.items() if k != "domain" or v},
         "_meta": {
             "ui": {
-                "resourceUri": tool.output_template,
                 "visibility": ["model", "app"],
                 **({"domain": ui_domain} if ui_domain else {}),
             },
-            "openai/widgetDomain": ui_domain,
             "openai/widgetCSP": {
                 "connect_domains": list(connect_domains),
                 "resource_domains": list(resource_domains),
@@ -103,6 +140,7 @@ def serialize_tool_definition(tool: ToolDefinition) -> dict[str, Any]:
         if tool.tool_invocation.get("invoked"):
             payload["_meta"]["openai/toolInvocation/invoked"] = tool.tool_invocation["invoked"]
     if tool.output_template:
+        payload["_meta"]["ui"]["resourceUri"] = tool.output_template
         payload["outputTemplate"] = tool.output_template
         payload["_meta"]["openai/outputTemplate"] = tool.output_template
     if tool.annotations:
@@ -117,10 +155,7 @@ def decorate_tool_result(
 
     if tool_name == "search_products":
         products = payload.get("products")
-        if isinstance(products, list):
-            normalized_products = products
-        else:
-            normalized_products = []
+        normalized_products = products if isinstance(products, list) else []
         payload["products"] = normalized_products
         payload["no_results"] = len(normalized_products) == 0
 
@@ -144,46 +179,31 @@ def _resolve_widget_page(tool_name: str) -> str:
 
 def _build_widget_ui_config() -> dict[str, Any]:
     settings = get_settings()
-    widget_domain_raw = str(getattr(settings, "mcp_widget_domain", "")).strip()
-    widget_domain = _normalize_widget_domain(widget_domain_raw)
-    widget_resource_origin = _normalize_resource_origin(widget_domain)
+    widget_domain = resolve_claude_widget_domain(
+        widget_domain=str(getattr(settings, "mcp_widget_domain", "") or ""),
+        public_url=str(getattr(settings, "mcp_public_url", "") or ""),
+    )
     apteka_base_url = get_apteka_base_url()
-    resource_domains = [apteka_base_url, "https://www.apteka.md"]
-    if widget_resource_origin:
-        resource_domains.insert(0, widget_resource_origin)
+    resource_domains = [apteka_base_url, get_apteka_media_base_url(), APTEKA_SITE_ORIGIN]
+    if widget_domain:
+        resource_domains.insert(0, f"https://{widget_domain}")
     return {
         "domain": widget_domain,
         "prefersBorder": True,
         "csp": {
             "connectDomains": [apteka_base_url],
-            "resourceDomains": resource_domains,
+            "resourceDomains": [
+                _origin(domain) for domain in dict.fromkeys(resource_domains) if domain
+            ],
         },
     }
 
 
-def _normalize_widget_domain(value: str) -> str:
-    normalized = value.strip().rstrip("/")
-    if not normalized:
-        return ""
-    parsed = urlparse(normalized)
-    if parsed.scheme and parsed.netloc:
-        host = parsed.netloc.strip().lower()
-        if host.endswith(".claudemcpcontent.com"):
-            return host
-        return f"{parsed.scheme}://{parsed.netloc}"
-    if normalized.lower().endswith(".claudemcpcontent.com"):
-        return normalized.lower()
-    return normalized
-
-
-def _normalize_resource_origin(value: str) -> str:
-    normalized = value.strip().rstrip("/")
-    if not normalized:
-        return ""
-    parsed = urlparse(normalized)
+def _origin(value: str) -> str:
+    parsed = urlparse(value)
     if parsed.scheme and parsed.netloc:
         return f"{parsed.scheme}://{parsed.netloc}"
-    return f"https://{normalized}"
+    return value
 
 
 def _search_products_handler(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -191,3 +211,10 @@ def _search_products_handler(arguments: dict[str, Any]) -> dict[str, Any]:
     limit = int(arguments.get("limit", 10))
     language = arguments.get("language")
     return search_products(query, limit=limit, language=language)
+
+
+def _support_knowledge_search_handler(arguments: dict[str, Any]) -> dict[str, Any]:
+    query = str(arguments.get("query", ""))
+    limit_value = arguments.get("limit")
+    limit = int(limit_value) if limit_value is not None else None
+    return faq_search(query, limit=limit)

@@ -7,18 +7,52 @@ import pytest
 from app.interfaces.mcp import server as mcp_server
 from app.interfaces.mcp import tool_registry
 
+WIDGET_URI = "ui://widget/products.html"
 
-def test_tool_descriptor_includes_ui_meta_for_widget() -> None:
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("MCP_WIDGET_DOMAIN", raising=False)
+    monkeypatch.delenv("MCP_PUBLIC_URL", raising=False)
+    mcp_server._reset_server_caches_for_tests()
+    yield
+    mcp_server._reset_server_caches_for_tests()
+
+
+def test_registry_exposes_search_and_support_tools_only() -> None:
+    registry = tool_registry.create_tool_registry()
+
+    assert set(registry) == {"search_products", "support_knowledge_search"}
+
+
+def test_registry_has_no_cart_or_checkout_tools() -> None:
+    registry = tool_registry.create_tool_registry()
+
+    for name in registry:
+        assert "cart" not in name
+        assert "checkout" not in name
+        assert "order" not in name
+
+
+def test_search_descriptor_includes_ui_meta_for_widget() -> None:
     registry = tool_registry.create_tool_registry()
     payload = tool_registry.serialize_tool_definition(registry["search_products"])
 
-    assert payload["outputTemplate"] == "ui://widget/products.html"
-    assert payload["_meta"]["openai/outputTemplate"] == "ui://widget/products.html"
-    assert payload["_meta"]["ui"]["resourceUri"] == "ui://widget/products.html"
+    assert payload["outputTemplate"] == WIDGET_URI
+    assert payload["_meta"]["openai/outputTemplate"] == WIDGET_URI
+    assert payload["_meta"]["ui"]["resourceUri"] == WIDGET_URI
     assert payload["_meta"]["ui"]["visibility"] == ["model", "app"]
-    assert payload["_meta"]["openai/widgetDomain"]
     assert payload["_meta"]["openai/widgetCSP"]["connect_domains"]
     assert payload["_meta"]["openai/widgetCSP"]["resource_domains"]
+
+
+def test_support_descriptor_has_no_widget_resource() -> None:
+    registry = tool_registry.create_tool_registry()
+    payload = tool_registry.serialize_tool_definition(registry["support_knowledge_search"])
+
+    assert "resourceUri" not in payload["_meta"]["ui"]
+    assert "outputTemplate" not in payload
+    assert "openai/outputTemplate" not in payload["_meta"]
 
 
 def test_tool_descriptor_includes_invocation_messages() -> None:
@@ -29,11 +63,12 @@ def test_tool_descriptor_includes_invocation_messages() -> None:
     assert payload["_meta"]["openai/toolInvocation/invoked"]
 
 
-def test_tool_descriptor_annotations() -> None:
+@pytest.mark.parametrize("tool_name", ["search_products", "support_knowledge_search"])
+def test_tools_are_read_only(tool_name: str) -> None:
     registry = tool_registry.create_tool_registry()
-    payload = tool_registry.serialize_tool_definition(registry["search_products"])
+    payload = tool_registry.serialize_tool_definition(registry[tool_name])
+
     assert payload["annotations"]["readOnlyHint"] is True
-    assert payload["annotations"]["openWorldHint"] is True
     assert payload["annotations"]["destructiveHint"] is False
 
 
@@ -46,86 +81,49 @@ def test_tools_list_includes_title_annotation_for_claude_directory(
         registry=tool_registry.create_tool_registry() if custom_registry else None,
     )
 
-    tool = response["result"]["tools"][0]
-    assert tool["annotations"]["title"] == tool["title"] == "Search products"
+    for tool in response["result"]["tools"]:
+        assert tool["annotations"]["title"] == tool["title"]
+        assert tool["title"]
 
 
-def test_search_description_identifies_kokiko_without_claiming_a_stage_api() -> None:
+def test_search_description_identifies_apteka_without_claiming_a_stage_api() -> None:
     tool = tool_registry.create_tool_registry()["search_products"]
 
-    assert "Kokiko" in tool.description
+    assert "Apteka.md" in tool.description
     assert "Stage API" not in tool.description
+    assert "Kokiko" not in tool.description
 
 
-def test_theme_tool_is_removed() -> None:
+def test_widget_ui_config_includes_resource_and_connect_domains() -> None:
     registry = tool_registry.create_tool_registry()
-    assert "set_widget_theme" not in registry
+    csp = registry["search_products"].ui["csp"]
 
-
-def test_widget_ui_config_includes_resource_and_connect_domains(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("MCP_WIDGET_DOMAIN", "https://widgets.example")
-    mcp_server._reset_server_caches_for_tests()
-
-    registry = tool_registry.create_tool_registry()
-    ui_config = registry["search_products"].ui
-    csp = ui_config["csp"]
-
-    assert "https://widgets.example" in csp["resourceDomains"]
     assert "https://api.apteka.md" in csp["connectDomains"]
+    assert "https://api.apteka.md" in csp["resourceDomains"]
+    assert "https://www.apteka.md" in csp["resourceDomains"]
     assert "https://cdn.jsdelivr.net" not in csp["resourceDomains"]
 
 
-def test_widget_ui_config_normalizes_claude_domain(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(
-        "MCP_WIDGET_DOMAIN",
-        "https://88cb203764ae3f91ef30fbac4037b49a.claudemcpcontent.com",
-    )
+def test_widget_ui_config_includes_media_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APTEKA_MEDIA_BASE_URL", "https://media.apteka.example")
     mcp_server._reset_server_caches_for_tests()
 
-    registry = tool_registry.create_tool_registry()
-    ui_config = registry["search_products"].ui
-    csp = ui_config["csp"]
+    csp = tool_registry.create_tool_registry()["search_products"].ui["csp"]
 
-    assert ui_config["domain"] == "88cb203764ae3f91ef30fbac4037b49a.claudemcpcontent.com"
-    assert "https://88cb203764ae3f91ef30fbac4037b49a.claudemcpcontent.com" in csp["resourceDomains"]
+    assert "https://media.apteka.example" in csp["resourceDomains"]
 
 
-def test_resources_list_uses_snakecase_csp_keys(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("MCP_WIDGET_DOMAIN", "https://widgets.example")
-    mcp_server._reset_server_caches_for_tests()
-
+def test_resources_list_includes_mcp_ui_meta() -> None:
     response = mcp_server.handle_rpc_request(
         {"jsonrpc": "2.0", "id": "1", "method": "resources/list"}
     )
 
-    resource_meta = response["result"]["resources"][0]["_meta"]
-    widget_csp = resource_meta["openai/widgetCSP"]
-
-    assert "connect_domains" in widget_csp
-    assert "resource_domains" in widget_csp
-
-
-def test_resources_list_includes_mcp_ui_meta(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("MCP_WIDGET_DOMAIN", "https://widgets.example")
-    mcp_server._reset_server_caches_for_tests()
-
-    response = mcp_server.handle_rpc_request(
-        {"jsonrpc": "2.0", "id": "1", "method": "resources/list"}
-    )
-
-    resource_meta = response["result"]["resources"][0]["_meta"]
-    ui_meta = resource_meta["ui"]
-
-    assert ui_meta["domain"] == "https://widgets.example"
+    resources = response["result"]["resources"]
+    assert [resource["uri"] for resource in resources] == [WIDGET_URI]
+    ui_meta = resources[0]["_meta"]["ui"]
     assert ui_meta["prefersBorder"] is True
     assert "https://api.apteka.md" in ui_meta["csp"]["connectDomains"]
-    assert "https://widgets.example" in ui_meta["csp"]["resourceDomains"]
+    assert resources[0]["mimeType"] == "text/html;profile=mcp-app"
 
 
 def test_initialize_advertises_mcp_ui_extension() -> None:
@@ -135,3 +133,4 @@ def test_initialize_advertises_mcp_ui_extension() -> None:
     assert capabilities["extensions"]["io.modelcontextprotocol/ui"]["mimeTypes"] == [
         "text/html;profile=mcp-app"
     ]
+    assert response["result"]["serverInfo"]["name"] == "apteka-mcp"

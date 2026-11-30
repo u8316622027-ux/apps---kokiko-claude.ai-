@@ -12,11 +12,13 @@ from urllib.request import urlopen as default_urlopen
 from app.domain.products.entities import ProductSummary
 from app.domain.products.repository import ProductSearchRepository
 from app.domain.products.service import ProductSearchService
-from app.interfaces.mcp.tools.apteka_urls import build_front_url, get_apteka_base_url
+from app.interfaces.mcp.tools.apteka_urls import (
+    build_front_url,
+    get_apteka_base_url,
+    resolve_apteka_image_url,
+)
 
 APTEKA_SEARCH_PATH = "/search"
-APTEKA_MARKET_HEADER_NAME = "market"
-APTEKA_MARKET_HEADER_VALUE = "kokikomd"
 
 
 class AptekaSearchRepository(ProductSearchRepository):
@@ -41,10 +43,7 @@ class AptekaSearchRepository(ProductSearchRepository):
             url=self._base_url,
             data=payload,
             method="POST",
-            headers={
-                "Content-Type": "application/json",
-                APTEKA_MARKET_HEADER_NAME: APTEKA_MARKET_HEADER_VALUE,
-            },
+            headers={"Content-Type": "application/json"},
         )
         with self._urlopen(request, timeout=self._timeout) as response:
             response_payload = json.loads(response.read().decode("utf-8"))
@@ -164,7 +163,7 @@ def _map_product(item: dict[str, Any]) -> ProductSummary:
         except (TypeError, ValueError):
             discount_price = None
 
-    image_url = _extract_image_url(item)
+    image_url = resolve_apteka_image_url(_extract_image_url(item))
     product_url = item.get("url") or item.get("product_url") or item.get("productUrl")
     slug_ro = None
     slug_ru = None

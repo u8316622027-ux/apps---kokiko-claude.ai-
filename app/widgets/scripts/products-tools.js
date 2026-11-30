@@ -14,8 +14,34 @@
       debugLog,
     } = utils;
     const HOST_PROTOCOL_VERSION = "2026-01-26";
+    const HOST_CONTEXT_CHANGED = "ui/notifications/host-context-changed";
     let pendingToolInputQuery = "";
     let didFallbackHydrate = false;
+
+    // MCP Apps hosts (Claude) describe their UI via hostContext: theme, locale...
+    const applyHostContext = (hostContext) => {
+      if (!hostContext || typeof hostContext !== "object") {
+        return;
+      }
+      const locale = normalizeLanguage(hostContext.locale);
+      if (locale) {
+        state.hostLocale = locale;
+      }
+      if (typeof hostContext.theme === "string") {
+        theme?.setHostTheme?.(hostContext.theme);
+      }
+      ctx.ui.renderStaticCopy();
+    };
+
+    window.addEventListener(
+      "message",
+      (event) => {
+        if (event?.data?.method === HOST_CONTEXT_CHANGED) {
+          applyHostContext(event.data.params);
+        }
+      },
+      { passive: true },
+    );
 
     const createHostBridge = () => {
       const targetWindow =
@@ -52,10 +78,12 @@
           };
           const onMessage = (event) => {
             const payload = event?.data;
+            // JSON-RPC responses never carry `method`; skip our own request echo.
             if (
               !payload ||
               typeof payload !== "object" ||
-              payload.id !== requestId
+              payload.id !== requestId ||
+              "method" in payload
             ) {
               return;
             }
@@ -100,7 +128,7 @@
         initializePromise = sendRequest("ui/initialize", {
           protocolVersion: HOST_PROTOCOL_VERSION,
           appInfo: {
-            name: "kokiko-products-widget",
+            name: "apteka-products-widget",
             version: "0.1.0",
           },
           appCapabilities: {
@@ -109,6 +137,7 @@
           },
         })
           .then((result) => {
+            applyHostContext(result?.hostContext);
             sendNotification("ui/notifications/initialized", {});
             return result;
           })
@@ -495,6 +524,9 @@
       };
 
       const onMessage = (event) => {
+        if (event?.data?.method === HOST_CONTEXT_CHANGED) {
+          return;
+        }
         const messagePayload = extractPayloadFromMessage(event?.data);
         if (!isThemePayload(messagePayload)) {
           return;
@@ -549,6 +581,9 @@
                 event?.data?.result?.structuredContent,
             ),
           });
+          if (event?.data?.method === HOST_CONTEXT_CHANGED) {
+            return;
+          }
           const messagePayload = extractPayloadFromMessage(event?.data);
           if (!messagePayload) {
             return;

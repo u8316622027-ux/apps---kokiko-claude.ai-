@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import threading
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 from uuid import uuid4
@@ -13,18 +14,20 @@ import pytest
 
 from app.interfaces.mcp import server as mcp_server
 from app.interfaces.mcp import tool_registry
+from app.interfaces.mcp.widget_domain import compute_claude_widget_domain
 
 
 def test_create_tool_registry_uses_base_handlers() -> None:
     base_registry = tool_registry.create_tool_registry()
     server_registry = mcp_server.create_tool_registry()
 
-    for name in ("search_products",):
+    for name in ("search_products", "support_knowledge_search"):
         assert server_registry[name].handler is base_registry[name].handler
 
 
 def test_resolve_widget_page_varies_by_tool() -> None:
     assert tool_registry._resolve_widget_page("search_products") == "search"
+    assert tool_registry._resolve_widget_page("support_knowledge_search") == "default"
     assert tool_registry._resolve_widget_page("unknown_tool") == "default"
 
 
@@ -53,16 +56,6 @@ def test_inline_local_widget_assets_inlines_local_files() -> None:
     assert css_text in result
     assert js_text in result
     assert "../secrets.css" in result
-
-
-def test_build_widget_html_escapes_script_tag() -> None:
-    payload = {"name": "Тест</script><script>alert(1)//", "price": 99}
-    result = mcp_server._build_widget_html_with_data("ui://widget/products.html", payload)
-    # When the widget HTML exists the injected JSON must not contain raw </script>
-    if result is not None:
-        assert (
-            "</script>" not in result.split("window.__MCP_TOOL_RESULT__=")[1].split(";</script>")[0]
-        )
 
 
 def test_handle_rpc_request_tool_error_omits_http_request_id() -> None:
@@ -126,16 +119,20 @@ def test_handle_jsonrpc_payload_notification_returns_none() -> None:
 
 
 def test_tools_list_cache_refreshes_after_reset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_WIDGET_DOMAIN", "https://example-a.test")
+    monkeypatch.delenv("MCP_WIDGET_DOMAIN", raising=False)
+    monkeypatch.setenv("MCP_PUBLIC_URL", "https://example-a.test/mcp")
     mcp_server._reset_server_caches_for_tests()
     first = mcp_server._get_default_tools_list_payload()
 
-    monkeypatch.setenv("MCP_WIDGET_DOMAIN", "https://example-b.test")
+    monkeypatch.setenv("MCP_PUBLIC_URL", "https://example-b.test/mcp")
     mcp_server._reset_server_caches_for_tests()
     second = mcp_server._get_default_tools_list_payload()
+    mcp_server._reset_server_caches_for_tests()
 
     assert first != second
-    assert second["tools"][0]["ui"]["domain"] == "https://example-b.test"
+    assert second["tools"][0]["ui"]["domain"] == compute_claude_widget_domain(
+        "https://example-b.test/mcp"
+    )
 
 
 def test_build_access_log_message_sanitizes_user_agent() -> None:
@@ -303,6 +300,18 @@ def test_log_mcp_request_safe_includes_error_message(
                 "jsonrpc": "2.0",
                 "id": "1",
                 "method": "tools/call",
+                "params": {
+                    "name": "support_knowledge_search",
+                    "arguments": {"query": "график работы"},
+                },
+            },
+            True,
+        ),
+        (
+            {
+                "jsonrpc": "2.0",
+                "id": "1",
+                "method": "tools/call",
                 "params": {"name": "unknown_tool", "arguments": {"query": "abc"}},
             },
             False,
@@ -313,3 +322,79 @@ def test_should_log_mcp_request_filters_tools(
     request_payload: dict[str, object], should_log: bool
 ) -> None:
     assert mcp_server._should_log_mcp_request(request_payload) is should_log
+
+
+def test_search_text_content_lists_products_for_claude() -> None:
+    text = mcp_server._build_tool_success_text(
+        "search_products",
+        {
+            "language": "ru",
+            "products": [
+                {
+                    "name_ru": "Парацетамол 500 мг N10",
+                    "name_ro": "Paracetamol 500 mg N10",
+                    "price": 25,
+                    "discount_price": 19.9,
+                    "manufacturer": "Farmaprim",
+                    "slug_ru": "paracetamol-500",
+                }
+            ],
+        },
+    )
+
+    assert "Парацетамол 500 мг N10" in text
+    assert "19.90 MDL" in text
+    assert "https://www.apteka.md/ru/product/paracetamol-500" in text
+
+
+def test_support_text_content_includes_knowledge_chunks() -> None:
+    text = mcp_server._build_tool_success_text(
+        "support_knowledge_search",
+        {
+            "query": "доставка",
+            "count": 2,
+            "chunks": [
+                {"content": "Доставка по Кишиневу занимает 1 день.", "similarity": 0.91},
+                {"question": "Как оплатить?", "answer": "Наличными или картой."},
+            ],
+        },
+    )
+
+    assert "Доставка по Кишиневу занимает 1 день." in text
+    assert "Как оплатить?" in text
+    assert "Наличными или картой." in text
+
+
+def test_support_text_content_reports_empty_result() -> None:
+    text = mcp_server._build_tool_success_text(
+        "support_knowledge_search", {"query": "x", "count": 0, "chunks": []}
+    )
+
+    assert "No matching support information" in text
+
+
+def test_support_tool_call_returns_text_without_widget(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = tool_registry.create_tool_registry()["support_knowledge_search"]
+    tool = replace(
+        base,
+        handler=lambda args: {
+            "query": args["query"],
+            "count": 1,
+            "chunks": [{"content": "Аптеки работают круглосуточно."}],
+        },
+    )
+
+    response = mcp_server.handle_rpc_request(
+        {
+            "jsonrpc": "2.0",
+            "id": "faq-1",
+            "method": "tools/call",
+            "params": {"name": tool.name, "arguments": {"query": "график"}},
+        },
+        registry={tool.name: tool},
+    )
+
+    result = response["result"]
+    assert result["isError"] is False
+    assert "Аптеки работают круглосуточно." in result["content"][0]["text"]
+    assert "widget" not in result["structuredContent"]

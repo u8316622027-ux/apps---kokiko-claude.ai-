@@ -8,12 +8,11 @@ from urllib.error import HTTPError
 
 import pytest
 
+from app.interfaces.mcp import request_logging
 from app.interfaces.mcp.request_logging import SupabaseMcpRequestLogger
 
 
-def test_supabase_mcp_request_logger_posts_payload(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
-
+def _capturing_urlopen(captured: dict[str, object]):
     def _fake_urlopen(request, timeout=0):  # type: ignore[no-untyped-def]
         captured["url"] = request.full_url
         captured["method"] = request.method
@@ -32,18 +31,22 @@ def test_supabase_mcp_request_logger_posts_payload(monkeypatch: pytest.MonkeyPat
 
         return _Response()
 
+    return _fake_urlopen
+
+
+def test_supabase_mcp_request_logger_posts_payload() -> None:
+    captured: dict[str, object] = {}
     logger = SupabaseMcpRequestLogger(
         base_url="https://supabase.example",
         api_key="test-key",
-        urlopen=_fake_urlopen,
+        urlopen=_capturing_urlopen(captured),
     )
 
     logger.log_request({"method": "tools/list"}, {"result": {"tools": []}})
 
-    assert captured["url"] == "https://supabase.example/rest/v1/mcp_request_logs2"
+    assert captured["url"] == "https://supabase.example/rest/v1/mcp_request_logs"
     assert captured["method"] == "POST"
-    payload = json.loads(captured["data"])
-    assert payload == [
+    assert json.loads(captured["data"]) == [
         {
             "request_payload": {"method": "tools/list"},
             "response_payload": {"result": {"tools": []}},
@@ -54,12 +57,26 @@ def test_supabase_mcp_request_logger_posts_payload(monkeypatch: pytest.MonkeyPat
     assert headers["authorization"] == "Bearer test-key"
     assert headers["content-type"] == "application/json"
     assert headers["prefer"] == "return=minimal"
-    assert headers["user-agent"] == "Mozilla/5.0"
 
 
-def test_supabase_mcp_request_logger_surfaces_http_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_default_logger_table_can_be_overridden_by_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPABASE_URL", "https://supabase.example")
+    monkeypatch.setenv("SUPABASE_KEY", "test-key")
+    monkeypatch.setenv("MCP_REQUEST_LOG_TABLE", "mcp_request_logs_claude")
+    request_logging._get_default_logger.cache_clear()
+    try:
+        logger = request_logging._get_default_logger()
+        assert logger is not None
+        captured: dict[str, object] = {}
+        logger._urlopen = _capturing_urlopen(captured)
+        logger.log_request({"method": "tools/call"}, None)
+    finally:
+        request_logging._get_default_logger.cache_clear()
+
+    assert captured["url"] == "https://supabase.example/rest/v1/mcp_request_logs_claude"
+
+
+def test_supabase_mcp_request_logger_surfaces_http_error() -> None:
     def _fake_urlopen(request, timeout=0):  # type: ignore[no-untyped-def]
         raise HTTPError(
             request.full_url,

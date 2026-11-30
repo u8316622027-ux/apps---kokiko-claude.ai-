@@ -1,46 +1,57 @@
-# Kokiko for Claude
+# Apteka.md for Claude
 
-Search the Kokiko cosmetics and personal care catalog in Moldova from Claude.
-Browse matching products in interactive cards with names, manufacturers, prices,
-images, and links when those details are available in the catalog. Open a product
-page on [kokiko.md](https://www.kokiko.md/) to continue shopping and complete a
-purchase on the store website.
+Search the Apteka.md pharmacy catalog in Moldova from Claude. Browse matching
+medicines, vitamins, cosmetics and medical devices in interactive cards with
+names, manufacturers, prices in MDL, images and links when those details are
+available in the catalog. Open a product page on [apteka.md](https://www.apteka.md/)
+to continue shopping and complete a purchase on the pharmacy website.
+
+Claude can also answer common customer questions (delivery, payment, pharmacy
+working hours, ordering) from the Apteka.md support knowledge base.
 
 ## Connect to Claude
 
 1. Open Claude's **Customize > Connectors** section.
 2. Select **Add > Add custom connector**.
-3. Enter **Kokiko** as the name and this remote MCP server URL:
+3. Enter **Apteka.md** as the name and this remote MCP server URL:
 
    ```text
-   https://kokikoapps.idoctor.md/mcp
+   https://app.idoctor.md/mcp
    ```
 
 4. Choose **No sign in** and leave request headers empty. Searching the public
-   catalog does not require a Kokiko account or an API key.
-5. Select **Add**, then enable Kokiko for your conversation.
+   catalog does not require an Apteka.md account or an API key.
+5. Select **Add**, then enable Apteka.md for your conversation.
 
 Access to custom connectors also depends on your Claude account and workspace
 settings. See Claude's [custom connector guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
 ## Try these requests
 
-- "Find hand cream at Kokiko."
-- "Найди крем для рук в Kokiko."
-- "Găsește cremă de mâini în Kokiko."
+- "Find paracetamol at Apteka.md."
+- "Найди парацетамол в Apteka.md."
+- "Găsește paracetamol în Apteka.md."
+- "Как работает доставка в Apteka.md?"
 
-Use product names or keywords. Search results can be displayed in Russian or
-Romanian, using the translations supplied by the catalog. Product cards show
-prices in MDL. Check the product page for the latest price and purchasing details.
-If a search finds no matching items, try a shorter query or another product name.
+Use product names, active ingredients or keywords. Product cards can be shown in
+Russian or Romanian (the **RO/RU** button switches the language) and in a light
+or dark theme. Check the product page for the latest price and availability.
+For products that are not in stock, the card offers to check availability via
+Viber, Telegram, Facebook or phone. If a search finds nothing, try a shorter
+query or another product name.
+
+The catalog data is informational. It is not medical advice; consult a doctor
+or pharmacist before using medicines.
 
 ## MCP tool reference
 
-The connector exposes one read-only tool, `search_products`.
+The connector exposes two read-only tools.
+
+### `search_products`
 
 | Argument | Required | Meaning |
 | --- | --- | --- |
-| `query` | Yes | Product name or free-text search query. |
+| `query` | Yes | Product name, active ingredient or free-text search query. |
 | `limit` | No | Maximum number of returned products, as an integer of at least 1. |
 | `language` | No | Preferred result language: `ru` or `ro`. |
 
@@ -49,12 +60,12 @@ Example request for an MCP client:
 ```json
 {
   "jsonrpc": "2.0",
-  "id": "kokiko-search-ru",
+  "id": "apteka-search-ru",
   "method": "tools/call",
   "params": {
     "name": "search_products",
     "arguments": {
-      "query": "крем для рук",
+      "query": "парацетамол",
       "limit": 5,
       "language": "ru"
     }
@@ -67,12 +78,12 @@ Example with a Romanian query and preferred language:
 ```json
 {
   "jsonrpc": "2.0",
-  "id": "kokiko-search-ro",
+  "id": "apteka-search-ro",
   "method": "tools/call",
   "params": {
     "name": "search_products",
     "arguments": {
-      "query": "cremă de mâini",
+      "query": "paracetamol",
       "limit": 5,
       "language": "ro"
     }
@@ -84,11 +95,22 @@ The response includes `structuredContent.products` and `structuredContent.no_res
 The interactive product cards are served from `ui://widget/products.html` using
 the MCP Apps UI extension.
 
+### `support_knowledge_search`
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `query` | Yes | Customer support question. |
+| `limit` | No | Maximum number of returned knowledge entries, as an integer of at least 1. |
+
+The response includes `structuredContent.chunks` with the matching support
+entries. This tool has no widget; Claude answers in text.
+
 ## Support and privacy
 
-- Support: [kokikomoldova@gmail.com](mailto:kokikomoldova@gmail.com).
-- Store contact page: [Kokiko contacts](https://www.kokiko.md/ru/contacts).
-- Published store privacy policy: [Kokiko privacy policy](https://www.kokiko.md/ru/info/policy).
+- Phone: [022 802 000](tel:+37322802000).
+- Telegram: [@aptekamd_bot](https://t.me/aptekamd_bot).
+- Terms of use: [user agreement](https://www.apteka.md/ru/polizovateliskoe-soglashenie).
+- Privacy policy: [personal data policy](https://www.apteka.md/ru/politika-obrabotki-dannyh).
 
-Send support requests to the address above. Use the search field for product
-queries; it does not require contact or payment details.
+Use the search field for product queries; it does not require contact or payment
+details. Search queries may be logged to improve the service.

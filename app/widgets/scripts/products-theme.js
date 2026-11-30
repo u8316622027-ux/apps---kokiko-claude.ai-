@@ -6,6 +6,8 @@
     const { normalizeText, debugLog } = utils;
     const notice = document.getElementById("theme-notice") || null;
     let noticeTimeoutId = 0;
+    // Theme reported by an MCP Apps host (Claude) via hostContext.theme.
+    let hostTheme = "";
 
     const normalizeTheme = (value) => {
       const normalized = normalizeText(value).toLowerCase();
@@ -35,6 +37,9 @@
     };
 
     const resolveHostTheme = () => {
+      if (hostTheme) {
+        return hostTheme;
+      }
       const openaiTheme =
         normalizeTheme(window.openai?.theme) ||
         normalizeTheme(window.openai?.user?.theme) ||
@@ -80,6 +85,11 @@
       debugLog("theme_applied", { theme: normalized });
     };
 
+    const getCurrentTheme = () =>
+      normalizeTheme(root.getAttribute("data-theme")) ||
+      normalizeTheme(document.documentElement.getAttribute("data-theme")) ||
+      "light";
+
     const applyAutoTheme = () => {
       applyTheme(resolveHostTheme());
     };
@@ -97,14 +107,34 @@
       }
     };
 
+    // Remembers a manual choice even when storage is blocked in the sandbox.
+    let manualOverride = false;
+
     const setManualTheme = (theme) => {
+      manualOverride = true;
       writeStorage(THEME_MODE_KEY, "manual");
       applyTheme(theme);
     };
 
     const setAutoTheme = () => {
+      manualOverride = false;
       writeStorage(THEME_MODE_KEY, "auto");
       applyAutoTheme();
+    };
+
+    const isManualMode = () =>
+      normalizeText(readStorage(THEME_MODE_KEY)) === "manual" &&
+      Boolean(normalizeTheme(readStorage(THEME_VALUE_KEY)));
+
+    const setHostTheme = (theme) => {
+      const normalized = normalizeTheme(theme);
+      if (!normalized) {
+        return;
+      }
+      hostTheme = normalized;
+      if (!isManualMode() && !manualOverride) {
+        applyTheme(normalized);
+      }
     };
 
     const loadInitialTheme = () => {
@@ -147,6 +177,8 @@
     listenToSchemeChanges();
 
     ctx.theme = {
+      getCurrentTheme,
+      setHostTheme,
       updateFromPayload,
       setManualTheme,
       setAutoTheme,

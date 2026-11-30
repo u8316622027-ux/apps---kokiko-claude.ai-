@@ -1,4 +1,4 @@
-﻿name: Build and Push Docker Image
+name: Build Apteka Snapshot Image
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: apps-kokiko-claude-ai
+  IMAGE_NAME: apps-apteka-claude-ai
 
 jobs:
   build:
@@ -34,5 +34,8 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:a7f738f131901ce2cc8488be0e7638f12f63ea50
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/u8316622027-ux/apps-apteka-claude-ai
+            org.opencontainers.image.revision=a7f738f131901ce2cc8488be0e7638f12f63ea50

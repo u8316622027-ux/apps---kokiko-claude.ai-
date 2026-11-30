@@ -18,14 +18,12 @@ class AppSettings(BaseSettings):
         extra="ignore",
     )
 
-    upstash_redis_rest_url: str = ""
-    upstash_redis_rest_token: str = ""
-    redis_url: str = ""
-    cart_token_ttl_seconds: int = Field(default=604800, gt=0)
     mcp_search_cache_ttl_seconds: float = Field(default=30.0, gt=0)
-    mcp_tracking_cache_ttl_seconds: float = Field(default=10.0, gt=0)
-    mcp_checkout_reference_cache_ttl_seconds: float = Field(default=300.0, gt=0)
     mcp_tool_cache_max_entries: int = Field(default=256, gt=0)
+    # Exact connector URL entered in Claude, e.g. https://app.idoctor.md/mcp.
+    # Used to compute the Claude widget sandbox domain (`_meta.ui.domain`).
+    mcp_public_url: str = ""
+    # Optional explicit override; only `<hash>.claudemcpcontent.com` values are used.
     mcp_widget_domain: str = ""
 
 

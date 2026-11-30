@@ -43,3 +43,12 @@ def test_readme_search_example_uses_supported_read_only_tool(language: str) -> N
     assert not response["result"].get("isError", False)
     assert response["result"]["structuredContent"]["query"] == arguments["query"]
     assert response["result"]["structuredContent"]["language"] == language
+
+
+def test_readme_documents_every_listed_tool_and_no_commerce_tools() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    for tool_name in create_tool_registry():
+        assert f"`{tool_name}`" in readme
+    assert "Apteka" in readme
+    assert "Kokiko" not in readme

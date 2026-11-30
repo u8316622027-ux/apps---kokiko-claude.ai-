@@ -3,6 +3,8 @@
     const INITIAL_PAYLOAD_WAIT_MS = 10000;
     const INITIAL_PAYLOAD_POLL_MS = 140;
     const FALLBACK_IMAGE_PATH = "/assets/images/placeholder-600x600.png";
+    const LANGUAGE_STORAGE_KEY = "apteka_widget_language";
+    const SITE_BASE_URL = "https://www.apteka.md";
 
     const state = {
       loadedOnce: false,
@@ -13,6 +15,7 @@
       apiBaseUrl: "",
       requestedPage: "search",
       language: "",
+      hostLocale: "",
     };
 
     const input = document.getElementById("products-search-input");
@@ -25,6 +28,8 @@
     const supportButton = document.getElementById("products-support-button");
     const supportLayer = document.getElementById("products-support-layer");
     const supportPopup = document.getElementById("products-support-popup");
+    const languageButton = document.getElementById("products-language-toggle");
+    const themeButton = document.getElementById("products-theme-toggle");
 
     const normalizeText = (value) => String(value || "").trim();
     const normalizeLanguage = (value) => {
@@ -37,6 +42,33 @@
       }
       return "";
     };
+    const readStorageValue = (key) => {
+      try {
+        return window.localStorage.getItem(key);
+      } catch (_error) {
+        return null;
+      }
+    };
+    const writeStorageValue = (key, value) => {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch (_error) {
+        // Sandboxed iframes may block storage; the in-memory state still works.
+      }
+    };
+    const setActiveLanguage = (language, options = {}) => {
+      const normalized = normalizeLanguage(language);
+      if (!normalized) {
+        return "";
+      }
+      state.language = normalized;
+      if (options.persist) {
+        writeStorageValue(LANGUAGE_STORAGE_KEY, normalized);
+      }
+      return normalized;
+    };
+    setActiveLanguage(readStorageValue(LANGUAGE_STORAGE_KEY));
+
     const escapeHtml = (value) =>
       String(value || "")
         .replaceAll("&", "&amp;")
@@ -56,8 +88,7 @@
         const prev = Array.isArray(window.__APTEKA_WIDGET_LOGS__)
           ? window.__APTEKA_WIDGET_LOGS__
           : [];
-        const next = prev.concat(record).slice(-250);
-        window.__APTEKA_WIDGET_LOGS__ = next;
+        window.__APTEKA_WIDGET_LOGS__ = prev.concat(record).slice(-250);
       } catch (_error) {
         // ignore logging storage errors
       }
@@ -105,10 +136,7 @@
       if (!imageUrl) {
         return "";
       }
-      if (imageUrl.startsWith("data:")) {
-        return imageUrl;
-      }
-      if (/^https?:\/\//i.test(imageUrl)) {
+      if (imageUrl.startsWith("data:") || /^https?:\/\//i.test(imageUrl)) {
         return imageUrl;
       }
       const baseUrl = normalizeText(state.apiBaseUrl);
@@ -137,35 +165,23 @@
       }
     };
 
-    const getPreferredLanguage = () => {
-      const docLang = normalizeLanguage(document.documentElement?.lang);
-      if (docLang) {
-        return docLang;
-      }
-      const navLang = normalizeLanguage(window.navigator?.language);
-      if (navLang) {
-        return navLang;
-      }
-      return "ru";
-    };
+    const getPreferredLanguage = () =>
+      normalizeLanguage(state.hostLocale) ||
+      normalizeLanguage(document.documentElement?.lang) ||
+      normalizeLanguage(window.navigator?.language) ||
+      "ru";
     const getActiveLanguage = (candidate) =>
       normalizeLanguage(candidate) ||
       normalizeLanguage(state.language) ||
       getPreferredLanguage();
 
-    const getSiteBaseUrl = () => "https://www.kokiko.md";
+    const getSiteBaseUrl = () => SITE_BASE_URL;
 
-    const normalizeAptekaHost = (url) => {
-      const normalized = normalizeText(url);
-      if (!normalized) {
-        return "";
-      }
-      return normalized
-        .replace("https://api.apteka.md", "https://www.kokiko.md")
-        .replace("http://api.apteka.md", "https://www.kokiko.md")
-        .replace("https://www.apteka.md", "https://www.kokiko.md")
-        .replace("http://www.apteka.md", "https://www.kokiko.md");
-    };
+    const normalizeAptekaHost = (url) =>
+      normalizeText(url)
+        .replace(/^https?:\/\/api\.apteka\.md/i, SITE_BASE_URL)
+        .replace(/^https?:\/\/stage\.apteka\.md/i, SITE_BASE_URL)
+        .replace(/^http:\/\/www\.apteka\.md/i, SITE_BASE_URL);
 
     const buildProductUrl = (rawUrl, slug, language) => {
       const base = getSiteBaseUrl();
@@ -206,70 +222,81 @@
     };
 
     const extractItems = (payload) => {
-      if (Array.isArray(payload?.items)) {
-        return payload.items.filter((item) => item && typeof item === "object");
-      }
-      if (Array.isArray(payload?.results)) {
-        return payload.results.filter(
-          (item) => item && typeof item === "object",
-        );
-      }
-      if (Array.isArray(payload?.products)) {
-        return payload.products.filter(
-          (item) => item && typeof item === "object",
-        );
-      }
-      if (Array.isArray(payload?.data?.items)) {
-        return payload.data.items.filter(
-          (item) => item && typeof item === "object",
-        );
-      }
-      if (Array.isArray(payload?.data?.results)) {
-        return payload.data.results.filter(
-          (item) => item && typeof item === "object",
-        );
-      }
-      if (Array.isArray(payload?.data?.products)) {
-        return payload.data.products.filter(
-          (item) => item && typeof item === "object",
-        );
-      }
-      if (Array.isArray(payload)) {
-        return payload.filter((item) => item && typeof item === "object");
+      const candidates = [
+        payload?.items,
+        payload?.results,
+        payload?.products,
+        payload?.data?.items,
+        payload?.data?.results,
+        payload?.data?.products,
+        payload,
+      ];
+      for (const candidate of candidates) {
+        if (Array.isArray(candidate)) {
+          return candidate.filter((item) => item && typeof item === "object");
+        }
       }
       return [];
     };
 
+    const pickImageFromObjects = (value) => {
+      const fromObject = (row) =>
+        resolveImageUrl(row.full) ||
+        resolveImageUrl(row.preview) ||
+        resolveImageUrl(row.url) ||
+        resolveImageUrl(row.image) ||
+        resolveImageUrl(row.src) ||
+        resolveImageUrl(row.path);
+      if (Array.isArray(value)) {
+        for (const row of value) {
+          if (typeof row === "string") {
+            const fromString = resolveImageUrl(row);
+            if (fromString) {
+              return fromString;
+            }
+            continue;
+          }
+          if (row && typeof row === "object") {
+            const found = fromObject(row);
+            if (found) {
+              return found;
+            }
+          }
+        }
+        return "";
+      }
+      if (value && typeof value === "object") {
+        return fromObject(value);
+      }
+      return "";
+    };
+
     const mapProduct = (item) => {
-      const itemTranslations =
+      const translations =
         typeof item.translations === "object" && item.translations
           ? item.translations
           : {};
-      const ro =
-        typeof itemTranslations.ro === "object" && itemTranslations.ro
-          ? itemTranslations.ro
-          : {};
-      const ru =
-        typeof itemTranslations.ru === "object" && itemTranslations.ru
-          ? itemTranslations.ru
+      const meta = item.meta && typeof item.meta === "object" ? item.meta : {};
+      const metaTranslations =
+        typeof meta.translations === "object" && meta.translations
+          ? meta.translations
           : {};
       const preferredLanguage = getActiveLanguage(item.language);
-      const fallbackLanguage = preferredLanguage === "ru" ? "ro" : "ru";
-      const namePreferred =
-        normalizeText(item[`name_${preferredLanguage}`]) ||
-        normalizeText(preferredLanguage === "ru" ? ru.name : ro.name);
-      const nameFallback =
-        normalizeText(item[`name_${fallbackLanguage}`]) ||
-        normalizeText(fallbackLanguage === "ru" ? ru.name : ro.name);
-      const name =
-        namePreferred || nameFallback || normalizeText(item.name) || "?????";
-      const manufacturer =
-        normalizeText(item.manufacturer) || "Производитель не указан";
 
-      const priceRaw = item.price;
-      const discountRaw = item.discountPrice ?? item.discount_price;
-      const price = Number(priceRaw);
-      const discountPrice = Number(discountRaw);
+      const nameRu =
+        normalizeText(item.name_ru) || normalizeText(translations.ru?.name);
+      const nameRo =
+        normalizeText(item.name_ro) || normalizeText(translations.ro?.name);
+      const name =
+        (preferredLanguage === "ro" ? nameRo || nameRu : nameRu || nameRo) ||
+        normalizeText(item.name) ||
+        "?????";
+      const manufacturer = normalizeText(item.manufacturer);
+
+      const price = Number(item.price ?? Number.NaN);
+      const discountPrice = Number(
+        item.discountPrice ?? item.discount_price ?? Number.NaN,
+      );
 
       let imageUrl =
         resolveImageUrl(item.image) ||
@@ -278,58 +305,16 @@
         resolveImageUrl(item.picture) ||
         resolveImageUrl(item.photo) ||
         resolveImageUrl(item.thumbnail);
-
-      const extractFromObjects = (value) => {
-        if (Array.isArray(value)) {
-          for (const row of value) {
-            if (typeof row === "string") {
-              const fromString = resolveImageUrl(row);
-              if (fromString) {
-                return fromString;
-              }
-              continue;
-            }
-            if (!row || typeof row !== "object") {
-              continue;
-            }
-            const fromObject =
-              resolveImageUrl(row.full) ||
-              resolveImageUrl(row.preview) ||
-              resolveImageUrl(row.url) ||
-              resolveImageUrl(row.image) ||
-              resolveImageUrl(row.src) ||
-              resolveImageUrl(row.path);
-            if (fromObject) {
-              return fromObject;
-            }
-          }
-        }
-        if (value && typeof value === "object") {
-          return (
-            resolveImageUrl(value.full) ||
-            resolveImageUrl(value.preview) ||
-            resolveImageUrl(value.url) ||
-            resolveImageUrl(value.image) ||
-            resolveImageUrl(value.src) ||
-            resolveImageUrl(value.path)
-          );
-        }
-        return "";
-      };
-
-      if (!imageUrl && typeof item.meta === "object" && item.meta) {
-        imageUrl =
-          resolveImageUrl(item.meta.image) ||
-          resolveImageUrl(item.meta.image_url) ||
-          resolveImageUrl(item.meta.thumbnail) ||
-          extractFromObjects(item.meta.images);
-      }
       if (!imageUrl) {
         imageUrl =
-          extractFromObjects(item.images) ||
-          extractFromObjects(item.gallery) ||
-          extractFromObjects(item.photos) ||
-          extractFromObjects(item.media);
+          resolveImageUrl(meta.image) ||
+          resolveImageUrl(meta.image_url) ||
+          resolveImageUrl(meta.thumbnail) ||
+          pickImageFromObjects(meta.images) ||
+          pickImageFromObjects(item.images) ||
+          pickImageFromObjects(item.gallery) ||
+          pickImageFromObjects(item.photos) ||
+          pickImageFromObjects(item.media);
       }
       if (!imageUrl) {
         imageUrl = getFallbackImage();
@@ -346,58 +331,35 @@
         normalizeText(item.productUrl) ||
         normalizeText(item.url) ||
         normalizeText(item.link) ||
-        normalizeText(item.permalink) ||
-        normalizeText(item.slug);
-      const meta = item.meta && typeof item.meta === "object" ? item.meta : {};
-      const metaTranslations =
-        meta && typeof meta.translations === "object" && meta.translations
-          ? meta.translations
-          : {};
-      const fallbackLang = preferredLanguage === "ru" ? "ro" : "ru";
-      const metaTranslationLang =
-        metaTranslations &&
-        typeof metaTranslations[preferredLanguage] === "object"
-          ? metaTranslations[preferredLanguage]
-          : {};
-      const metaTranslationFallback =
-        metaTranslations && typeof metaTranslations[fallbackLang] === "object"
-          ? metaTranslations[fallbackLang]
-          : {};
-      const translationLang =
-        typeof itemTranslations[preferredLanguage] === "object" &&
-        itemTranslations[preferredLanguage]
-          ? itemTranslations[preferredLanguage]
-          : {};
-      const translationFallback =
-        typeof itemTranslations[fallbackLang] === "object" &&
-        itemTranslations[fallbackLang]
-          ? itemTranslations[fallbackLang]
-          : {};
-      const slug =
+        normalizeText(item.permalink);
+      const slugRu =
         normalizeText(item.slug_ru) ||
+        normalizeText(metaTranslations.ru?.slug) ||
+        normalizeText(translations.ru?.slug);
+      const slugRo =
         normalizeText(item.slug_ro) ||
-        normalizeText(metaTranslationLang.slug) ||
-        normalizeText(metaTranslationFallback.slug) ||
-        normalizeText(translationLang.slug) ||
-        normalizeText(translationFallback.slug) ||
+        normalizeText(metaTranslations.ro?.slug) ||
+        normalizeText(translations.ro?.slug);
+      const slug =
+        (preferredLanguage === "ro" ? slugRo || slugRu : slugRu || slugRo) ||
         normalizeText(item.slug);
       if (!slug && !rawUrl) {
-        debugLog("product_link_missing", {
-          productId,
-          preferredLanguage,
-          metaTranslationKeys: Object.keys(metaTranslations || {}),
-          translationKeys: Object.keys(itemTranslations || {}),
-        });
+        debugLog("product_link_missing", { productId, preferredLanguage });
       }
 
       return {
         id: productId,
         name,
+        nameRu,
+        nameRo,
         manufacturer,
         price: Number.isNaN(price) ? null : price,
         discountPrice: Number.isNaN(discountPrice) ? null : discountPrice,
         imageUrl,
         productSlug: slug,
+        productSlugRu: slugRu,
+        productSlugRo: slugRo,
+        rawUrl,
         productUrl: buildProductUrl(rawUrl, slug, preferredLanguage),
       };
     };
@@ -408,6 +370,7 @@
       constants: {
         INITIAL_PAYLOAD_WAIT_MS,
         INITIAL_PAYLOAD_POLL_MS,
+        LANGUAGE_STORAGE_KEY,
       },
       dom: {
         input,
@@ -420,14 +383,21 @@
         supportButton,
         supportLayer,
         supportPopup,
+        languageButton,
+        themeButton,
       },
       ui: {
         renderProducts: () => {},
+        renderStaticCopy: () => {},
         updateCarouselControls: () => {},
         toggleSupportPopup: (_nextState) => {},
       },
       actions: {
         searchProducts: (_query) => Promise.resolve(),
+        setLanguage: (_language) => {},
+        toggleLanguage: () => {},
+        setTheme: (_theme) => {},
+        toggleTheme: () => {},
         openSupportPopup: () => {},
         openExternalLink: (_url) => {},
       },
@@ -437,6 +407,7 @@
       utils: {
         normalizeText,
         normalizeLanguage,
+        setActiveLanguage,
         escapeHtml,
         debugLog,
         toMoney,

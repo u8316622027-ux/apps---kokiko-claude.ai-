@@ -36,7 +36,7 @@
         input.select();
         const ok = document.execCommand("copy");
         document.body.removeChild(input);
-        showFeedback(ok ? "Скопировано!" : text);
+        showFeedback(ok ? ctx.copy?.().copied || "Скопировано!" : text);
       } catch (_error) {
         showFeedback(text);
       }

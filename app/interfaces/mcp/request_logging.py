@@ -14,7 +14,7 @@ from urllib.request import urlopen as default_urlopen
 from app.core.env import read_env_file_value
 
 ENV_FILE_PATH = Path(__file__).resolve().parents[3] / ".env"
-DEFAULT_TABLE_NAME = "mcp_request_logs2"
+DEFAULT_TABLE_NAME = "mcp_request_logs"
 
 
 class SupabaseMcpRequestLogger:
@@ -87,7 +87,8 @@ def _get_default_logger() -> SupabaseMcpRequestLogger | None:
     api_key = _read_env("SUPABASE_KEY").strip() or _read_env("SUPABASE_SERVICE_ROLE_KEY").strip()
     if not base_url or not api_key:
         return None
-    return SupabaseMcpRequestLogger(base_url=base_url, api_key=api_key)
+    table_name = _read_env("MCP_REQUEST_LOG_TABLE").strip() or DEFAULT_TABLE_NAME
+    return SupabaseMcpRequestLogger(base_url=base_url, api_key=api_key, table_name=table_name)
 
 
 def log_mcp_request(request_payload: Any, response_payload: Any) -> bool:
